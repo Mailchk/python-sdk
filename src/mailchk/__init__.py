@@ -13,7 +13,7 @@ Example:
 """
 
 from .client import Mailchk, AsyncMailchk
-from .models import ValidationResult, BulkValidationResult, UsageInfo, MxRecord
+from .models import ValidationResult, BulkValidationResult, MxRecord
 from .exceptions import (
     MailchkError,
     AuthenticationError,
@@ -29,7 +29,6 @@ __all__ = [
     "AsyncMailchk",
     "ValidationResult",
     "BulkValidationResult",
-    "UsageInfo",
     "MxRecord",
     "MailchkError",
     "AuthenticationError",
@@ -38,5 +37,5 @@ __all__ = [
     "APIError",
     "from_environment",
     "get_client",
-    "configure"
+    "configure",
 ]

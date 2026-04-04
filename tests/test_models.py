@@ -1,12 +1,7 @@
 """Tests for Mailchk data models."""
 
 import pytest
-from mailchk.models import (
-    ValidationResult,
-    BulkValidationResult,
-    UsageInfo,
-    MxRecord,
-)
+from mailchk.models import ValidationResult, BulkValidationResult, MxRecord
 
 
 class TestMxRecord:
@@ -91,9 +86,20 @@ class TestValidationResult:
         assert result.mx_records == []
         assert result.risk_score == "low"
 
+    def test_mx_records_absent_treated_as_empty(self):
+        """mx_records omitted from response must be treated as empty list."""
+        data = {"email": "test@example.com", "valid": True}
+        result = ValidationResult.from_dict(data)
+        assert result.mx_records == []
+
+    def test_mx_records_null_treated_as_empty(self):
+        """mx_records: null in response must be treated as empty list."""
+        data = {"email": "test@example.com", "mx_records": None}
+        result = ValidationResult.from_dict(data)
+        assert result.mx_records == []
+
     def test_is_safe_method(self):
         """Test is_safe helper method."""
-        # Safe email (valid and low risk)
         safe_result = ValidationResult(
             email="test@example.com",
             domain="example.com",
@@ -116,19 +122,16 @@ class TestValidationResult:
 
         assert safe_result.is_safe() is True
 
-        # Medium risk is still considered safe
         medium_result = safe_result.__class__(
             **{**safe_result.__dict__, "risk_score": "medium"}
         )
         assert medium_result.is_safe() is True
 
-        # High risk is not safe
         high_risk_result = safe_result.__class__(
             **{**safe_result.__dict__, "risk_score": "high"}
         )
         assert high_risk_result.is_safe() is False
 
-        # Invalid email is not safe
         invalid_result = safe_result.__class__(
             **{**safe_result.__dict__, "valid": False}
         )
@@ -156,18 +159,14 @@ class TestValidationResult:
             is_aliased=False,
         )
 
-        # Low risk
         assert result.is_high_risk() is False
 
-        # Medium risk
         result.risk_score = "medium"
         assert result.is_high_risk() is False
 
-        # High risk
         result.risk_score = "high"
         assert result.is_high_risk() is True
 
-        # Critical risk
         result.risk_score = "critical"
         assert result.is_high_risk() is True
 
@@ -193,15 +192,11 @@ class TestValidationResult:
             is_aliased=False,
         )
 
-        # Default threshold (50)
         assert result.is_deliverable() is True
         assert result.is_deliverable(50) is True
-
-        # Custom threshold
         assert result.is_deliverable(80) is False
         assert result.is_deliverable(70) is True
 
-        # Zero score
         result.deliverability_score = 0
         assert result.is_deliverable() is False
         assert result.is_deliverable(0) is True
@@ -228,24 +223,19 @@ class TestValidationResult:
             is_aliased=False,
         )
 
-        # Both pass
         assert result.has_valid_auth() is True
 
-        # SPF fail
         result.spf = "fail"
         assert result.has_valid_auth() is False
 
-        # DMARC fail
         result.spf = "pass"
         result.dmarc = "fail"
         assert result.has_valid_auth() is False
 
-        # Both fail
         result.spf = "fail"
         result.dmarc = "fail"
         assert result.has_valid_auth() is False
 
-        # None values
         result.spf = "none"
         result.dmarc = "none"
         assert result.has_valid_auth() is False
@@ -254,13 +244,91 @@ class TestValidationResult:
 class TestBulkValidationResult:
     """Tests for BulkValidationResult model."""
 
-    def test_create_bulk_validation_result(self):
-        """Test creating BulkValidationResult from API data."""
+    def test_counts_always_computed_from_results(self):
+        """Counts must always be computed from results regardless of response fields."""
         data = {
-            "total": 3,
-            "valid": 2,
-            "invalid": 1,
-            "disposable": 1,
+            # These fields are present in the response but must be ignored
+            "total": 99,
+            "valid": 99,
+            "invalid": 99,
+            "disposable": 99,
+            "results": [
+                {"email": "valid@example.com", "valid": True, "disposable": False},
+                {"email": "temp@tempmail.com", "valid": True, "disposable": True},
+                {"email": "invalid@fake.com", "valid": False, "disposable": False},
+            ],
+        }
+
+        result = BulkValidationResult.from_dict(data)
+
+        assert result.total == 3
+        assert result.valid == 2
+        assert result.invalid == 1
+        assert result.disposable == 1
+
+    def test_counts_computed_when_response_only_has_results(self):
+        """API returns only results key — counts computed from results list."""
+        data = {
+            "results": [
+                {"email": "valid1@example.com", "valid": True, "disposable": False},
+                {"email": "valid2@example.com", "valid": True, "disposable": False},
+                {"email": "temp@tempmail.com", "valid": True, "disposable": True},
+                {"email": "invalid@fake.com", "valid": False, "disposable": False},
+            ]
+        }
+
+        result = BulkValidationResult.from_dict(data)
+
+        assert result.total == 4
+        assert result.valid == 3
+        assert result.invalid == 1
+        assert result.disposable == 1
+
+    def test_empty_results(self):
+        """Empty results list yields all-zero counts."""
+        result = BulkValidationResult.from_dict({"results": []})
+
+        assert result.total == 0
+        assert result.valid == 0
+        assert result.invalid == 0
+        assert result.disposable == 0
+
+    def test_get_valid_percentage(self):
+        """Test get_valid_percentage helper."""
+        result = BulkValidationResult.from_dict({
+            "results": [
+                {"email": "a@example.com", "valid": True, "disposable": False},
+                {"email": "b@example.com", "valid": True, "disposable": False},
+                {"email": "c@example.com", "valid": False, "disposable": False},
+                {"email": "d@example.com", "valid": False, "disposable": False},
+            ]
+        })
+
+        assert result.get_valid_percentage() == 50.0
+
+    def test_get_disposable_percentage(self):
+        """Test get_disposable_percentage helper."""
+        result = BulkValidationResult.from_dict({
+            "results": [
+                {"email": "a@example.com", "valid": True, "disposable": True},
+                {"email": "b@example.com", "valid": True, "disposable": False},
+                {"email": "c@example.com", "valid": True, "disposable": False},
+                {"email": "d@example.com", "valid": True, "disposable": False},
+            ]
+        })
+
+        assert result.get_disposable_percentage() == 25.0
+
+    def test_percentage_methods_with_empty_results(self):
+        """Percentage helpers return 0.0 when total is zero."""
+        result = BulkValidationResult.from_dict({"results": []})
+
+        assert result.get_valid_percentage() == 0.0
+        assert result.get_disposable_percentage() == 0.0
+
+    def test_results_parsed_correctly(self):
+        """Individual ValidationResult objects parsed from results list."""
+        data = {
             "results": [
                 {
                     "email": "valid@example.com",
@@ -280,86 +348,12 @@ class TestBulkValidationResult:
                     "disposable": False,
                     "deliverability_score": 0,
                 },
-            ],
-        }
-
-        result = BulkValidationResult.from_dict(data)
-
-        assert result.total == 3
-        assert result.valid == 2
-        assert result.invalid == 1
-        assert result.disposable == 1
-        assert len(result.results) == 3
-        assert result.results[0].email == "valid@example.com"
-        assert result.results[1].disposable is True
-        assert result.results[2].valid is False
-
-    def test_bulk_result_calculates_stats(self):
-        """Test that BulkValidationResult calculates stats from results when missing."""
-        data = {
-            "results": [
-                {"email": "valid1@example.com", "valid": True, "disposable": False},
-                {"email": "valid2@example.com", "valid": True, "disposable": False},
-                {"email": "temp@tempmail.com", "valid": True, "disposable": True},
-                {"email": "invalid@fake.com", "valid": False, "disposable": False},
             ]
         }
 
         result = BulkValidationResult.from_dict(data)
 
-        assert result.total == 4  # Calculated from length
-        assert result.valid == 3  # Calculated from results
-        assert result.invalid == 1  # Calculated from results
-        assert result.disposable == 1  # Calculated from results
-
-
-class TestUsageInfo:
-    """Tests for UsageInfo model."""
-
-    def test_create_usage_info(self):
-        """Test creating UsageInfo from API data."""
-        data = {
-            "used": 150,
-            "limit": 1000,
-            "remaining": 850,
-            "reset_date": "2024-01-31T00:00:00Z",
-        }
-
-        usage = UsageInfo.from_dict(data)
-
-        assert usage.used == 150
-        assert usage.limit == 1000
-        assert usage.remaining == 850
-        assert usage.reset_date == "2024-01-31T00:00:00Z"
-
-    def test_usage_info_calculates_remaining(self):
-        """Test that UsageInfo calculates remaining when missing."""
-        data = {"used": 150, "limit": 1000}
-
-        usage = UsageInfo.from_dict(data)
-
-        assert usage.remaining == 850  # Calculated: limit - used
-
-    def test_percentage_used_property(self):
-        """Test percentage_used property calculation."""
-        usage = UsageInfo(used=250, limit=1000, remaining=750, reset_date="2024-01-31")
-
-        assert usage.percentage_used == 25.0
-
-        # Test with zero limit
-        usage_zero = UsageInfo(used=0, limit=0, remaining=0, reset_date="2024-01-31")
-        assert usage_zero.percentage_used == 0.0
-
-        # Test with full usage
-        usage_full = UsageInfo(used=1000, limit=1000, remaining=0, reset_date="2024-01-31")
-        assert usage_full.percentage_used == 100.0
-
-    def test_usage_info_defaults(self):
-        """Test UsageInfo with minimal data uses defaults."""
-        data = {}
-        usage = UsageInfo.from_dict(data)
-
-        assert usage.used == 0
-        assert usage.limit == 0
-        assert usage.remaining == 0
-        assert usage.reset_date == ""
+        assert len(result.results) == 3
+        assert result.results[0].email == "valid@example.com"
+        assert result.results[1].disposable is True
+        assert result.results[2].valid is False

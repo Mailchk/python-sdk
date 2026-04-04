@@ -1,17 +1,27 @@
 """Mailchk API client implementations."""
 
-from typing import Sequence, Optional, Dict, Any
+import re
+from typing import Sequence, Optional
 import requests
 import os
-import time
 
-from .models import ValidationResult, BulkValidationResult, UsageInfo
+from .models import ValidationResult, BulkValidationResult
 from .exceptions import (
     AuthenticationError,
     RateLimitError,
     ValidationError,
     APIError,
 )
+
+EMAIL_REGEX = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+
+
+def _validate_email_format(email: str) -> str:
+    """Normalize (trim + lowercase) and validate email format. Returns normalized email."""
+    normalized = email.strip().lower()
+    if not EMAIL_REGEX.match(normalized):
+        raise ValidationError(f"Invalid email format: {email!r}")
+    return normalized
 
 
 class Mailchk:
@@ -67,56 +77,45 @@ class Mailchk:
     def from_environment(
         cls,
         api_key_env: str = "MAILCHK_API_KEY",
-        base_url_env: str = "MAILCHK_BASE_URL", 
+        base_url_env: str = "MAILCHK_BASE_URL",
         timeout_env: str = "MAILCHK_TIMEOUT",
-        **kwargs
+        **kwargs,
     ) -> "Mailchk":
         """
         Create a client from environment variables.
-        
+
         Args:
             api_key_env: Environment variable name for API key
             base_url_env: Environment variable name for base URL
             timeout_env: Environment variable name for timeout
             **kwargs: Additional client configuration
-            
+
         Returns:
             Configured Mailchk client
-            
+
         Raises:
             AuthenticationError: If API key is not found
-            
-        Example:
-            >>> # Set environment variables:
-            >>> # export MAILCHK_API_KEY="your-api-key"
-            >>> # export MAILCHK_TIMEOUT="60"
-            >>> client = Mailchk.from_environment()
         """
         api_key = os.getenv(api_key_env)
         if not api_key:
             raise AuthenticationError(f"Environment variable '{api_key_env}' is required")
-        
-        config = {"api_key": api_key, **kwargs}
-        
+
+        config: dict = {"api_key": api_key, **kwargs}
+
         base_url = os.getenv(base_url_env)
         if base_url:
             config["base_url"] = base_url
-        
+
         timeout = os.getenv(timeout_env)
         if timeout:
             try:
                 config["timeout"] = int(timeout)
             except ValueError:
-                pass  # Ignore invalid timeout values
-        
+                pass
+
         return cls(**config)
 
-    def _request(
-        self,
-        method: str,
-        endpoint: str,
-        **kwargs,
-    ) -> dict:
+    def _request(self, method: str, endpoint: str, **kwargs) -> dict:
         """Make an HTTP request to the API."""
         url = f"{self.base_url}{endpoint}"
         kwargs.setdefault("timeout", self.timeout)
@@ -139,7 +138,10 @@ class Mailchk:
             )
         elif response.status_code == 400:
             data = response.json()
-            raise ValidationError(data.get("message", "Invalid request"))
+            raise ValidationError(
+                message=data.get("message", "Invalid request"),
+                code=data.get("code"),
+            )
         elif response.status_code >= 500:
             raise APIError(
                 f"Server error: {response.status_code}",
@@ -167,16 +169,11 @@ class Mailchk:
             >>> result = client.validate("test@gmail.com")
             >>> print(f"Valid: {result.valid}, Risk: {result.risk_score}")
         """
-        if not email or "@" not in email:
-            raise ValidationError("Invalid email format")
-
-        data = self._request("POST", "/check", json={"email": email})
+        normalized = _validate_email_format(email)
+        data = self._request("GET", "/check", params={"email": normalized})
         return ValidationResult.from_dict(data)
 
-    def validate_bulk(
-        self,
-        emails: Sequence[str],
-    ) -> BulkValidationResult:
+    def validate_bulk(self, emails: Sequence[str]) -> BulkValidationResult:
         """
         Validate multiple email addresses in a single request.
 
@@ -196,83 +193,35 @@ class Mailchk:
         if len(emails) > 100:
             raise ValidationError("Maximum 100 emails per request")
 
-        data = self._request("POST", "/check/bulk", json={"emails": list(emails)})
+        normalized = [_validate_email_format(e) for e in emails]
+        data = self._request("POST", "/check/bulk", json={"emails": normalized})
         return BulkValidationResult.from_dict(data)
 
-    def is_disposable(self, email: str) -> bool:
-        """
-        Quick check if an email is from a disposable provider.
-
-        Args:
-            email: The email address to check
-
-        Returns:
-            True if the email is disposable, False otherwise
-        """
-        result = self.validate(email)
-        return result.disposable
-
     def is_valid(self, email: str) -> bool:
-        """
-        Quick check if an email is valid.
+        """Quick check if an email is valid."""
+        return self.validate(email).valid
 
-        Args:
-            email: The email address to check
-
-        Returns:
-            True if the email is valid, False otherwise
-        """
-        result = self.validate(email)
-        return result.valid
+    def is_disposable(self, email: str) -> bool:
+        """Quick check if an email is from a disposable provider."""
+        return self.validate(email).disposable
 
     def get_risk_score(self, email: str) -> str:
         """
         Get the risk score for an email address.
 
-        Args:
-            email: The email address to check
-
         Returns:
             Risk level: 'low', 'medium', 'high', or 'critical'
         """
-        result = self.validate(email)
-        return result.risk_score
+        return self.validate(email).risk_score
 
     def get_deliverability_score(self, email: str) -> int:
         """
         Get the deliverability score for an email address.
 
-        Args:
-            email: The email address to check
-
         Returns:
             Deliverability score from 0 (undeliverable) to 100 (highly deliverable)
         """
-        result = self.validate(email)
-        return result.deliverability_score
-
-    def check_mx(self, domain: str) -> bool:
-        """
-        Check if a domain has valid MX records.
-
-        Args:
-            domain: The domain to check
-
-        Returns:
-            True if MX records exist, False otherwise
-        """
-        data = self._request("GET", f"/mx/{domain}")
-        return data.get("valid", False)
-
-    def get_usage(self) -> UsageInfo:
-        """
-        Get current API usage information.
-
-        Returns:
-            UsageInfo with quota details
-        """
-        data = self._request("GET", "/usage")
-        return UsageInfo.from_dict(data)
+        return self.validate(email).deliverability_score
 
     def close(self) -> None:
         """Close the HTTP session."""
@@ -342,40 +291,26 @@ class AsyncMailchk:
         api_key_env: str = "MAILCHK_API_KEY",
         base_url_env: str = "MAILCHK_BASE_URL",
         timeout_env: str = "MAILCHK_TIMEOUT",
-        **kwargs
+        **kwargs,
     ) -> "AsyncMailchk":
-        """
-        Create an async client from environment variables.
-        
-        Args:
-            api_key_env: Environment variable name for API key
-            base_url_env: Environment variable name for base URL
-            timeout_env: Environment variable name for timeout
-            **kwargs: Additional client configuration
-            
-        Returns:
-            Configured AsyncMailchk client
-            
-        Raises:
-            AuthenticationError: If API key is not found
-        """
+        """Create an async client from environment variables."""
         api_key = os.getenv(api_key_env)
         if not api_key:
             raise AuthenticationError(f"Environment variable '{api_key_env}' is required")
-        
-        config = {"api_key": api_key, **kwargs}
-        
+
+        config: dict = {"api_key": api_key, **kwargs}
+
         base_url = os.getenv(base_url_env)
         if base_url:
             config["base_url"] = base_url
-        
+
         timeout = os.getenv(timeout_env)
         if timeout:
             try:
                 config["timeout"] = int(timeout)
             except ValueError:
-                pass  # Ignore invalid timeout values
-        
+                pass
+
         return cls(**config)
 
     async def _get_session(self) -> "aiohttp.ClientSession":
@@ -393,12 +328,7 @@ class AsyncMailchk:
             )
         return self._session
 
-    async def _request(
-        self,
-        method: str,
-        endpoint: str,
-        **kwargs,
-    ) -> dict:
+    async def _request(self, method: str, endpoint: str, **kwargs) -> dict:
         """Make an async HTTP request to the API."""
         import aiohttp
 
@@ -422,7 +352,10 @@ class AsyncMailchk:
             )
         elif response.status == 400:
             data = await response.json()
-            raise ValidationError(data.get("message", "Invalid request"))
+            raise ValidationError(
+                message=data.get("message", "Invalid request"),
+                code=data.get("code"),
+            )
         elif response.status >= 500:
             raise APIError(
                 f"Server error: {response.status}",
@@ -438,61 +371,38 @@ class AsyncMailchk:
 
     async def validate(self, email: str) -> ValidationResult:
         """Validate a single email address asynchronously."""
-        if not email or "@" not in email:
-            raise ValidationError("Invalid email format")
-
-        data = await self._request("POST", "/check", json={"email": email})
+        normalized = _validate_email_format(email)
+        data = await self._request("GET", "/check", params={"email": normalized})
         return ValidationResult.from_dict(data)
 
-    async def validate_bulk(
-        self,
-        emails: Sequence[str],
-    ) -> BulkValidationResult:
+    async def validate_bulk(self, emails: Sequence[str]) -> BulkValidationResult:
         """Validate multiple email addresses asynchronously."""
         if not emails:
             raise ValidationError("At least one email is required")
         if len(emails) > 100:
             raise ValidationError("Maximum 100 emails per request")
 
+        normalized = [_validate_email_format(e) for e in emails]
         data = await self._request(
-            "POST", "/check/bulk", json={"emails": list(emails)}
+            "POST", "/check/bulk", json={"emails": normalized}
         )
         return BulkValidationResult.from_dict(data)
 
-    async def is_disposable(self, email: str) -> bool:
-        """Quick async check if an email is from a disposable provider."""
-        result = await self.validate(email)
-        return result.disposable
-
     async def is_valid(self, email: str) -> bool:
         """Quick async check if an email is valid."""
-        result = await self.validate(email)
-        return result.valid
+        return (await self.validate(email)).valid
+
+    async def is_disposable(self, email: str) -> bool:
+        """Quick async check if an email is from a disposable provider."""
+        return (await self.validate(email)).disposable
 
     async def get_risk_score(self, email: str) -> str:
-        """
-        Get the risk score for an email address asynchronously.
-
-        Returns:
-            Risk level: 'low', 'medium', 'high', or 'critical'
-        """
-        result = await self.validate(email)
-        return result.risk_score
+        """Get the risk score for an email address asynchronously."""
+        return (await self.validate(email)).risk_score
 
     async def get_deliverability_score(self, email: str) -> int:
-        """
-        Get the deliverability score for an email address asynchronously.
-
-        Returns:
-            Deliverability score from 0 (undeliverable) to 100 (highly deliverable)
-        """
-        result = await self.validate(email)
-        return result.deliverability_score
-
-    async def get_usage(self) -> UsageInfo:
-        """Get current API usage information asynchronously."""
-        data = await self._request("GET", "/usage")
-        return UsageInfo.from_dict(data)
+        """Get the deliverability score for an email address asynchronously."""
+        return (await self.validate(email)).deliverability_score
 
     async def close(self) -> None:
         """Close the HTTP session."""

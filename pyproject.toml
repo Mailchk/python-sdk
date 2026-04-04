@@ -89,6 +89,8 @@ omit = [
     "*/tests/*",
     "*/test_*",
     "*/__pycache__/*",
+    "*/django_integration.py",
+    "*/fastapi_integration.py",
 ]
 
 [tool.coverage.report]

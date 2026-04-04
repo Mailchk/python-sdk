@@ -124,40 +124,23 @@ class BulkValidationResult:
             ValidationResult.from_dict(r) for r in data.get("results", [])
         ]
         return cls(
-            total=data.get("total", len(results)),
-            valid=data.get("valid", sum(1 for r in results if r.valid)),
-            invalid=data.get("invalid", sum(1 for r in results if not r.valid)),
-            disposable=data.get(
-                "disposable", sum(1 for r in results if r.disposable)
-            ),
+            total=len(results),
+            valid=sum(1 for r in results if r.valid),
+            invalid=sum(1 for r in results if not r.valid),
+            disposable=sum(1 for r in results if r.disposable),
             results=results,
         )
 
-
-@dataclass
-class UsageInfo:
-    """API usage information."""
-
-    used: int
-    limit: int
-    remaining: int
-    reset_date: str
-
-    @classmethod
-    def from_dict(cls, data: dict) -> "UsageInfo":
-        """Create a UsageInfo from API response dictionary."""
-        used = data.get("used", 0)
-        limit = data.get("limit", 0)
-        return cls(
-            used=used,
-            limit=limit,
-            remaining=data.get("remaining", limit - used),
-            reset_date=data.get("reset_date", ""),
-        )
-
-    @property
-    def percentage_used(self) -> float:
-        """Get the percentage of quota used."""
-        if self.limit == 0:
+    def get_valid_percentage(self) -> float:
+        """Return the percentage of valid emails (0.0–100.0)."""
+        if self.total == 0:
             return 0.0
-        return (self.used / self.limit) * 100
+        return (self.valid / self.total) * 100.0
+
+    def get_disposable_percentage(self) -> float:
+        """Return the percentage of disposable emails (0.0–100.0)."""
+        if self.total == 0:
+            return 0.0
+        return (self.disposable / self.total) * 100.0
+
+

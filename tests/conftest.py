@@ -2,11 +2,20 @@
 
 import os
 import pytest
-import responses
-from unittest.mock import patch
 
 from mailchk import Mailchk, AsyncMailchk
-from mailchk.models import ValidationResult, BulkValidationResult, UsageInfo, MxRecord
+from mailchk.models import ValidationResult, BulkValidationResult
+
+
+@pytest.fixture(autouse=True)
+def reset_config_globals():
+    """Reset config module globals before each test to prevent state leakage."""
+    import mailchk.config as cfg
+    cfg._default_client = None
+    cfg._default_async_client = None
+    yield
+    cfg._default_client = None
+    cfg._default_async_client = None
 
 
 @pytest.fixture(autouse=True)
@@ -14,21 +23,20 @@ def clear_env_vars():
     """Clear environment variables before each test."""
     env_vars = [
         "MAILCHK_API_KEY",
-        "MAILCHK_BASE_URL", 
+        "MAILCHK_BASE_URL",
         "MAILCHK_TIMEOUT",
         "MAILCHK_RETRY_ATTEMPTS",
         "MAILCHK_RETRY_DELAY",
     ]
-    
+
     original_values = {}
     for var in env_vars:
         original_values[var] = os.environ.get(var)
         if var in os.environ:
             del os.environ[var]
-    
+
     yield
-    
-    # Restore original values
+
     for var, value in original_values.items():
         if value is not None:
             os.environ[var] = value
@@ -72,115 +80,107 @@ async def async_mailchk_client(test_api_key, test_base_url):
     await client.close()
 
 
+# ---------------------------------------------------------------------------
+# Canonical response dicts (JSON-serialisable, match API spec)
+# ---------------------------------------------------------------------------
+
+VALID_RESULT_DICT = {
+    "email": "test@example.com",
+    "domain": "example.com",
+    "valid": True,
+    "disposable": False,
+    "scam_domain": False,
+    "mx_exists": True,
+    "mx_records": [{"exchange": "mail.example.com", "priority": 10}],
+    "blacklisted_mx": False,
+    "free_email": False,
+    "did_you_mean": "",
+    "risk_score": "low",
+    "risk_factors": [],
+    "reason": None,
+    "email_provider": "Example Corp",
+    "deliverability_score": 95,
+    "spf": "pass",
+    "dmarc": "pass",
+    "normalized_email": "test@example.com",
+    "is_aliased": False,
+    "alias_type": None,
+}
+
+DISPOSABLE_RESULT_DICT = {
+    "email": "temp@tempmail.com",
+    "domain": "tempmail.com",
+    "valid": True,
+    "disposable": True,
+    "scam_domain": False,
+    "mx_exists": True,
+    "mx_records": [],
+    "blacklisted_mx": False,
+    "free_email": False,
+    "did_you_mean": "",
+    "risk_score": "high",
+    "risk_factors": ["disposable_provider"],
+    "reason": None,
+    "email_provider": "TempMail",
+    "deliverability_score": 60,
+    "spf": "none",
+    "dmarc": "none",
+    "normalized_email": "temp@tempmail.com",
+    "is_aliased": False,
+    "alias_type": None,
+}
+
+INVALID_RESULT_DICT = {
+    "email": "invalid@nonexistent.com",
+    "domain": "nonexistent.com",
+    "valid": False,
+    "disposable": False,
+    "scam_domain": False,
+    "mx_exists": False,
+    "mx_records": [],
+    "blacklisted_mx": False,
+    "free_email": False,
+    "did_you_mean": "invalid@nonexistent.org",
+    "risk_score": "critical",
+    "risk_factors": ["no_mx_record"],
+    "reason": "Domain does not exist",
+    "email_provider": None,
+    "deliverability_score": 0,
+    "spf": "none",
+    "dmarc": "none",
+    "normalized_email": "invalid@nonexistent.com",
+    "is_aliased": False,
+    "alias_type": None,
+}
+
+# Bulk API response: only "results" key (counts are computed client-side)
+BULK_RESPONSE_DICT = {
+    "results": [VALID_RESULT_DICT, DISPOSABLE_RESULT_DICT, INVALID_RESULT_DICT]
+}
+
+
 @pytest.fixture
 def mock_validation_result():
     """Mock ValidationResult for testing."""
-    return ValidationResult(
-        email="test@example.com",
-        domain="example.com",
-        valid=True,
-        disposable=False,
-        scam_domain=False,
-        mx_exists=True,
-        blacklisted_mx=False,
-        free_email=False,
-        did_you_mean="",
-        risk_score="low",
-        risk_factors=[],
-        email_provider="Example Corp",
-        deliverability_score=95,
-        spf="pass",
-        dmarc="pass",
-        normalized_email="test@example.com",
-        is_aliased=False,
-        alias_type=None,
-        mx_records=[MxRecord(exchange="mail.example.com", priority=10)],
-        reason=None,
-    )
+    return ValidationResult.from_dict(VALID_RESULT_DICT)
 
 
 @pytest.fixture
 def mock_disposable_result():
     """Mock ValidationResult for disposable email."""
-    return ValidationResult(
-        email="temp@tempmail.com",
-        domain="tempmail.com",
-        valid=True,
-        disposable=True,
-        scam_domain=False,
-        mx_exists=True,
-        blacklisted_mx=False,
-        free_email=False,
-        did_you_mean="",
-        risk_score="high",
-        risk_factors=["disposable_provider"],
-        email_provider="TempMail",
-        deliverability_score=60,
-        spf="none",
-        dmarc="none",
-        normalized_email="temp@tempmail.com",
-        is_aliased=False,
-        alias_type=None,
-        mx_records=[],
-        reason=None,
-    )
+    return ValidationResult.from_dict(DISPOSABLE_RESULT_DICT)
 
 
 @pytest.fixture
 def mock_invalid_result():
     """Mock ValidationResult for invalid email."""
-    return ValidationResult(
-        email="invalid@nonexistent.com",
-        domain="nonexistent.com",
-        valid=False,
-        disposable=False,
-        scam_domain=False,
-        mx_exists=False,
-        blacklisted_mx=False,
-        free_email=False,
-        did_you_mean="invalid@nonexistent.org",
-        risk_score="critical",
-        risk_factors=["no_mx_record"],
-        email_provider=None,
-        deliverability_score=0,
-        spf="none",
-        dmarc="none",
-        normalized_email="invalid@nonexistent.com",
-        is_aliased=False,
-        alias_type=None,
-        mx_records=[],
-        reason="Domain does not exist",
-    )
+    return ValidationResult.from_dict(INVALID_RESULT_DICT)
 
 
 @pytest.fixture
-def mock_bulk_result(mock_validation_result, mock_disposable_result, mock_invalid_result):
+def mock_bulk_result():
     """Mock BulkValidationResult for testing."""
-    return BulkValidationResult(
-        total=3,
-        valid=2,
-        invalid=1,
-        disposable=1,
-        results=[mock_validation_result, mock_disposable_result, mock_invalid_result],
-    )
-
-
-@pytest.fixture
-def mock_usage_info():
-    """Mock UsageInfo for testing."""
-    return UsageInfo(
-        used=150,
-        limit=1000,
-        remaining=850,
-        reset_date="2024-01-31T00:00:00Z",
-    )
-
-
-@pytest.fixture
-def responses_mock():
-    """Responses mock fixture for HTTP mocking."""
-    with responses.RequestsMock() as rsps:
-        yield rsps
+    return BulkValidationResult.from_dict(BULK_RESPONSE_DICT)
 
 
 @pytest.fixture

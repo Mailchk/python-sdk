@@ -32,8 +32,9 @@ class RateLimitError(MailchkError):
 class ValidationError(MailchkError):
     """Raised when validation request is invalid."""
 
-    def __init__(self, message: str):
+    def __init__(self, message: str, code: str | None = None):
         super().__init__(message, status_code=400)
+        self.code = code
 
 
 class APIError(MailchkError):

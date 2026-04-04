@@ -116,6 +116,15 @@ class TestValidationError:
         assert str(error) == "Invalid email format"
         assert error.message == "Invalid email format"
         assert error.status_code == 400
+        assert error.code is None
+
+    def test_create_validation_error_with_code(self):
+        """Test creating ValidationError with a code field."""
+        error = ValidationError("Invalid email format", code="INVALID_EMAIL")
+
+        assert error.message == "Invalid email format"
+        assert error.status_code == 400
+        assert error.code == "INVALID_EMAIL"
 
     def test_validation_error_inheritance(self):
         """Test ValidationError inheritance."""
